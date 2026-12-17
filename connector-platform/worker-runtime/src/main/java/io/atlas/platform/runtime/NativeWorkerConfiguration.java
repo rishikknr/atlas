@@ -4,8 +4,7 @@ import io.atlas.platform.contracts.NativeAdapter;
 import io.atlas.platform.contracts.NativeEventDecoder;
 import org.springframework.beans.factory.ObjectProvider;
 import io.atlas.platform.contracts.WorkerRoute;
-import java.io.IOException;
-import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
@@ -19,10 +18,8 @@ class NativeWorkerConfiguration {
     }
 
     @Bean
-    TargetRegistry targetRegistry(@Value("${atlas.native.registry-file:}") String path,
-            @Value("${atlas.native.registry-json:}") String json, WorkerRoute route, NativeAdapter<?> adapter)
-            throws IOException {
-        return new TargetRegistry(path, json, route, adapter);
+    TargetRegistry targetRegistry(JdbcTemplate jdbc, WorkerRoute route, NativeAdapter<?> adapter) {
+        return new TargetRegistry(jdbc, route, adapter);
     }
 
     @Bean

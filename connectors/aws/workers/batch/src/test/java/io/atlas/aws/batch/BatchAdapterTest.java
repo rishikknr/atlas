@@ -208,10 +208,10 @@ class BatchAdapterTest {
                 "--spring.kafka.consumer.group-id=test-atlas-worker-aws-batch-v1",
                 "--spring.datasource.url=jdbc:postgresql://127.0.0.1:45432/atlas_batch?currentSchema=" + schema,
                 "--spring.datasource.username=atlas_batch", "--spring.datasource.password=local_batch",
-                "--spring.flyway.schemas=" + schema, "--logging.level.org.apache.kafka=WARN",
-                "--atlas.native.registry-file=fixtures/registry.v1.json", "--atlas.native.registry-json=");
+                "--spring.flyway.schemas=" + schema, "--logging.level.org.apache.kafka=WARN");
              var atlas = new io.atlas.platform.testkit.MockAtlas(broker, List.of(route))) {
             assertSame(adapter, context.getBean(BatchAdapter.class));
+            context.getBean(io.atlas.platform.runtime.TargetRegistry.class).register(f.target());
             atlas.send(route, f.command);
             atlas.send(route, f.command);
             atlas.send(route, f.command.deepCopy().put("eventId", java.util.UUID.randomUUID().toString()));

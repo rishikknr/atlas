@@ -43,7 +43,7 @@ final class WorkerLedger {
         this.observationTopic = observationTopic;
     }
 
-    void stage(ConsumerRecord<String, String> record, JsonNode raw, ExecutionCommand command, AuthorizedTarget target) {
+    void stage(ConsumerRecord<String, String> record, JsonNode raw, ExecutionCommand command, TargetRegistry registry) {
         transaction.executeWithoutResult(status -> {
             String eventFingerprint = ContractJson.fingerprint(mapper, raw);
             int inserted = jdbc.update("""
@@ -60,6 +60,7 @@ final class WorkerLedger {
                 return;
             }
 
+            AuthorizedTarget target = registry == null ? null : registry.resolve(command);
             String binding = ContractJson.fingerprint(mapper, mapper.valueToTree(command.attemptBinding()));
             if (command.requestsExecution()) {
                 stageAttempt(record, raw, command, binding, target);
@@ -71,10 +72,6 @@ final class WorkerLedger {
 
     private void stageAttempt(ConsumerRecord<String, String> record, JsonNode raw, ExecutionCommand command,
             String binding, AuthorizedTarget target) {
-        if (target != null && !pinTarget(target)) {
-            quarantine(record, "CONFLICTING_TARGET_VERSION");
-            return;
-        }
         ObjectNode equivalent = raw.deepCopy();
         equivalent.remove(java.util.List.of("eventId", "occurredAt", "correlationId", "causationId"));
         String fingerprint = ContractJson.fingerprint(mapper, equivalent);
@@ -97,22 +94,6 @@ final class WorkerLedger {
         if (!previous.equals(java.util.List.of(fingerprint))) {
             quarantine(record, "CONFLICTING_ATTEMPT_OR_IDEMPOTENCY_KEY");
         }
-    }
-
-    private boolean pinTarget(AuthorizedTarget target) {
-        // Registry authorization is checked before the ledger. Keep immutable execution settings per version.
-        var snapshot = (ObjectNode) mapper.valueToTree(target);
-        var applications = snapshot.putArray("applicationIds");
-        target.applicationIds().stream().sorted().forEach(applications::add);
-        String fingerprint = ContractJson.fingerprint(mapper, snapshot);
-        jdbc.update("""
-                INSERT INTO native_target_version (tenant_id, target_ref, target_version, fingerprint)
-                VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING
-                """, target.tenantId(), target.targetRef(), target.targetVersion(), fingerprint);
-        String existing = jdbc.queryForObject("""
-                SELECT fingerprint FROM native_target_version WHERE tenant_id = ? AND target_ref = ? AND target_version = ?
-                """, String.class, target.tenantId(), target.targetRef(), target.targetVersion());
-        return fingerprint.equals(existing);
     }
 
     private void stageControl(ConsumerRecord<String, String> record, ExecutionCommand command, String binding) {
@@ -250,6 +231,8 @@ final class WorkerLedger {
                             long fence, String binding, String target, String token, String identity,
                             java.time.OffsetDateTime dispatchedAt) {}
 
+    private record DispatchCheck(boolean cancelled, boolean authorized) {}
+
     boolean beginSubmission(Attempt attempt) {
         return transaction.execute(status -> {
             var valid = jdbc.query("""
@@ -259,14 +242,28 @@ final class WorkerLedger {
             if (valid.isEmpty()) {
                 return false;
             }
-            boolean cancel = Boolean.TRUE.equals(jdbc.queryForObject("""
+            // Check revocation and cancellation together after locking the attempt. A
+            // concurrent disable serializes against this share lock until dispatch commits.
+            var command = attempt.command();
+            var check = jdbc.queryForObject("""
                     SELECT EXISTS (SELECT 1 FROM control_inbox WHERE binding = ? AND control_action = 'CANCEL'
-                        AND (idempotency_key IS NULL OR idempotency_key = ?))
-                    """, Boolean.class, valid.getFirst(), attempt.command().idempotencyKey()));
+                                    AND (idempotency_key IS NULL OR idempotency_key = ?)),
+                           ? OR EXISTS (SELECT 1 FROM target_registry WHERE tenant_id = ?
+                                        AND target_ref = ? AND target_version = ? AND status = 'ACTIVE'
+                                        FOR SHARE)
+                    """, (row, index) -> new DispatchCheck(row.getBoolean(1), row.getBoolean(2)),
+                    valid.getFirst(), command.idempotencyKey(), attempt.target() == null,
+                    command.tenantId(), command.targetRef(), command.targetVersion());
+            boolean cancel = check.cancelled();
             if (cancel || !Instant.now().isBefore(attempt.command().submissionDeadlineAt())) {
                 finish(attempt, cancel ? "CONTROL_OBSERVATION" : "SUBMISSION_REJECTED",
                         cancel ? "CANCELLED" : "FAILED", null, null,
                         new Evidence("WORKER_LEDGER", cancel ? "CANCELLED_BEFORE_SUBMIT" : "DEADLINE_EXPIRED"));
+                return false;
+            }
+            if (!check.authorized()) {
+                finish(attempt, "SUBMISSION_REJECTED", "FAILED", null, null,
+                        new Evidence("WORKER_LEDGER", "TARGET_REVOKED_OR_MISSING"));
                 return false;
             }
             return true;
@@ -346,11 +343,12 @@ final class WorkerLedger {
         var matches = jdbc.query("""
                 SELECT command_json, target_json, correlation_token, native_identity_json
                 FROM attempt_intent WHERE native_id = ? AND native_identity_json IS NOT NULL
+                  AND target_json::jsonb->>'accountId' = ? AND target_json::jsonb->>'region' = ?
                 LIMIT 2
                 """, (row, index) -> new NativeEventLookup.Binding(
                         decode(row.getString(1), ExecutionCommand.class),
                         decode(row.getString(2), AuthorizedTarget.class), row.getString(3),
-                        decode(row.getString(4), ScopedNativeIdentity.class)), nativeId);
+                        decode(row.getString(4), ScopedNativeIdentity.class)), nativeId, target.accountId(), target.region());
         if (matches.isEmpty()) return Optional.empty();
         var binding = matches.getFirst();
         if (matches.size() != 1 || !binding.target().equals(target) || !target.contains(binding.identity())

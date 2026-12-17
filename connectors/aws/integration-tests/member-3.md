@@ -33,11 +33,15 @@ mvn -B -ntp -pl :atlas-aws-batch,:atlas-aws-ec2-ssm -am '-Datlas.member3.runtime
 docker @compose down
 ```
 
-The topic initialization step normalizes Windows line endings inside the container. UTC avoids a PostgreSQL driver failure on the Asia/Calcutta alias. The native-profile checks use a separate test schema, dedicated groups and the synthetic target registry. They inject fake SDK clients and require no AWS keys. Use the worker READMEs for separately authorized cloud checks. If interrupted, unpause Kafka and Glue before rerunning. Preserve the database volume if needed for investigation.
+The topic initialization step normalizes Windows line endings inside the container. UTC avoids a PostgreSQL driver failure on the Asia/Calcutta alias. The native-profile checks use a separate test schema, dedicated groups and synthetic registrations in PostgreSQL. They inject fake SDK clients and require no AWS keys. Use the worker READMEs for separately authorized cloud checks. If interrupted, unpause Kafka and Glue before rerunning. Preserve the database volume if needed for investigation.
+
+## PostgreSQL registry verification on 2026-12-16
+
+The native workers used Flyway V4 in separate local PostgreSQL databases. Each test registered its Sydney binding, sent a Kafka command, assumed the registered sandbox role and matched the terminal Kafka observation against the stored receipt and processed inbox row. Batch job `bec5572d` exited 0 with event `4fed6932`. SSM command `c3c73680` returned plugin code 0 with event `903d4e54`. Both reported SUBMITTING, SUBMITTED, RUNNING and SUCCEEDED. The [conformance suite](README.md) exercises additional accounts and regions with fake AWS calls.
 
 ## Live EventBridge verification
 
-Both sandbox tests passed on 2026-12-15 using the shared STS path. See the [Batch record](../workers/batch/evidence.md) and [SSM record](../workers/ec2-ssm/evidence.md). The event changes use the shared runtime and both workers together on `codex/member3-integration`. The original review branches predate this change. Apply the V3 worker migration and publish a new target version with the correct `eventQueueArn` for each existing registration before switching workers.
+Both sandbox tests passed on 2026-12-15 using the shared STS path. See the [Batch record](../workers/batch/evidence.md) and [SSM record](../workers/ec2-ssm/evidence.md). The event changes use the shared runtime and both workers together on `codex/member3-integration`. The original review branches predate this change. Apply the [V4 PostgreSQL registry migration](../../../connector-platform/worker-runtime/README.md#postgresql-target-registry), import approved bindings before switching workers and publish a new version whenever `eventQueueArn` or another setting changes.
 
 The Sydney sandbox has two enabled rules and encrypted queues. Each rule and its queue share the name `atlas-m3-batch-events-v1` or `atlas-m3-ec2-ssm-events-v1`. Queue policies restrict sending to the corresponding EventBridge rule and grant receive/delete to the matching worker role. The [setup script](setup-member3-events.ps1) creates a fresh sandbox pair and refuses existing names. Keep existing routes for later use. Raw queue messages expire after 24 hours. Keep a worker and its database available while jobs run.
 

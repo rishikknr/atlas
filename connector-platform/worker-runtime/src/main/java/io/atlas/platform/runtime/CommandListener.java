@@ -3,9 +3,7 @@ package io.atlas.platform.runtime;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.atlas.platform.contracts.AuthorizedTarget;
 import io.atlas.platform.contracts.ContractJson;
-import io.atlas.platform.contracts.NativeAdapter;
 import io.atlas.platform.contracts.ExecutionCommand;
 import io.atlas.platform.contracts.WorkerRoute;
 import java.nio.charset.StandardCharsets;
@@ -26,16 +24,14 @@ final class CommandListener {
     private final WorkerRoute route;
 
     private final TargetRegistry registry;
-    private final NativeAdapter<?> adapter;
 
     CommandListener(WorkerLedger ledger, WorkerRoute route, ObjectProvider<TargetRegistry> registry,
-            ObjectProvider<NativeAdapter<?>> adapter, Environment environment,
+            Environment environment,
             @Value("${atlas.simulator-enabled:false}") boolean simulatorEnabled,
             @Value("${atlas.worker.command-topic}") String commandTopic,
             @Value("${atlas.worker.observation-topic}") String observationTopic,
             @Value("${spring.kafka.consumer.group-id}") String groupId) {
         this.registry = registry.getIfAvailable();
-        this.adapter = adapter.getIfAvailable();
         boolean local = environment.acceptsProfiles(Profiles.of("local-simulator"));
         if (local == (this.registry != null) || simulatorEnabled != local
                 || !route.commandTopic().equals(commandTopic) || !route.observationTopic().equals(observationTopic)
@@ -62,16 +58,10 @@ final class CommandListener {
             }
             ExecutionCommand command = mapper.treeToValue(raw, ExecutionCommand.class);
             command.validate(route, record.key());
-            AuthorizedTarget target = null;
             if (registry == null) {
                 validateSimulator(command);
-            } else {
-                target = registry.resolve(command);
-                if (command.requestsExecution()) {
-                    adapter.parameters(target, command.parameters());
-                }
             }
-            ledger.stage(record, raw, command, target);
+            ledger.stage(record, raw, command, registry);
         } catch (JsonProcessingException error) {
             ledger.quarantine(record, "MALFORMED_JSON");
         } catch (IllegalArgumentException error) {

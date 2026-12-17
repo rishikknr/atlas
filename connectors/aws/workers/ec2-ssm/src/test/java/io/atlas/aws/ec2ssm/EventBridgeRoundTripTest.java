@@ -39,8 +39,6 @@ class EventBridgeRoundTripTest {
         f.binding.put("accountId", account).put("region", region).put("resourceArn", resource)
                 .put("roleArn", role).put("targetRef", "sandbox-ec2-ssm-events");
         f.command.put("targetRef", "sandbox-ec2-ssm-events").put("eventId", UUID.randomUUID().toString());
-        var registry = Fixture.JSON.createObjectNode().put("schemaVersion", 1);
-        registry.putArray("targets").add(f.binding);
         var route = WorkerRoute.aws("ec2-ssm", "EC2_SSM_COMMAND");
         String broker = "127.0.0.1:39092";
         var app = new SpringApplicationBuilder(Ec2SsmWorker.class)
@@ -49,10 +47,10 @@ class EventBridgeRoundTripTest {
                 "--spring.kafka.consumer.group-id=events-e2e-atlas-worker-aws-ec2-ssm-v1",
                 "--spring.datasource.url=jdbc:postgresql://127.0.0.1:45432/atlas_ec2_ssm",
                 "--spring.datasource.username=atlas_ec2_ssm", "--spring.datasource.password=local_ec2_ssm",
-                "--logging.level.org.apache.kafka=WARN", "--atlas.native.registry-file=",
-                "--atlas.native.registry-json=" + Fixture.JSON.writeValueAsString(registry));
+                "--logging.level.org.apache.kafka=WARN");
              var atlas = new MockAtlas(broker, List.of(route))) {
             var jdbc = context.getBean(JdbcTemplate.class);
+            context.getBean(io.atlas.platform.runtime.TargetRegistry.class).register(f.target());
             atlas.send(route, f.command);
             var deadline = Instant.now().plusSeconds(240);
             ScopedNativeIdentity receipt = null;

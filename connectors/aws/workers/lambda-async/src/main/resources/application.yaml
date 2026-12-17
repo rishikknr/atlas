@@ -19,9 +19,6 @@ spring:
         delivery.timeout.ms: 15000
 atlas:
   simulator-enabled: ${ATLAS_SIMULATOR_ENABLED:false}
-  native:
-    registry-file: ${ATLAS_TARGET_REGISTRY_FILE:}
-    registry-json: ${ATLAS_TARGET_REGISTRY_JSON:}
   worker:
     command-topic: ${ATLAS_COMMAND_TOPIC:atlas.execution.command.aws.lambda-async.v1}
     observation-topic: ${ATLAS_OBSERVATION_TOPIC:atlas.execution.observed.aws.lambda-async.v1}
