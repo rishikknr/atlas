@@ -40,8 +40,6 @@ class EventBridgeRoundTripTest {
         f.binding.put("accountId", account).put("region", region).put("resourceArn", resource)
                 .put("roleArn", role).put("targetRef", "sandbox-batch-events");
         f.command.put("targetRef", "sandbox-batch-events").put("eventId", UUID.randomUUID().toString());
-        var registry = Fixture.JSON.createObjectNode().put("schemaVersion", 1);
-        registry.putArray("targets").add(f.binding);
         var route = WorkerRoute.aws("batch", "AWS_BATCH_JOB");
         String broker = "127.0.0.1:39092";
         var app = new SpringApplicationBuilder(BatchWorker.class)
@@ -50,10 +48,10 @@ class EventBridgeRoundTripTest {
                 "--spring.kafka.consumer.group-id=events-e2e-atlas-worker-aws-batch-v1",
                 "--spring.datasource.url=jdbc:postgresql://127.0.0.1:45432/atlas_batch",
                 "--spring.datasource.username=atlas_batch", "--spring.datasource.password=local_batch",
-                "--logging.level.org.apache.kafka=WARN", "--atlas.native.registry-file=",
-                "--atlas.native.registry-json=" + Fixture.JSON.writeValueAsString(registry));
+                "--logging.level.org.apache.kafka=WARN");
              var atlas = new MockAtlas(broker, List.of(route))) {
             var jdbc = context.getBean(JdbcTemplate.class);
+            context.getBean(io.atlas.platform.runtime.TargetRegistry.class).register(f.target());
             atlas.send(route, f.command);
             var deadline = Instant.now().plusSeconds(720);
             ScopedNativeIdentity receipt = null;

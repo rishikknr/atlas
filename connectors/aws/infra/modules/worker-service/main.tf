@@ -24,9 +24,8 @@ resource "aws_ecs_task_definition" "worker" {
   lifecycle {
     precondition {
       condition = !var.native_enabled || var.desired_count == 0 || (var.native_approved &&
-        contains(keys(var.secrets), "ATLAS_TARGET_REGISTRY_JSON") &&
-      contains(keys(var.secrets), "SPRING_DATASOURCE_PASSWORD"))
-      error_message = "An active native worker requires approval and dedicated registry and database secret references."
+        contains(keys(var.secrets), "SPRING_DATASOURCE_PASSWORD"))
+      error_message = "An active native worker requires approval and a dedicated database secret reference."
     }
     precondition {
       condition = var.native_enabled || !contains(

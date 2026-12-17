@@ -14,7 +14,6 @@ import java.io.IOException;
 import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import org.slf4j.LoggerFactory;
@@ -23,7 +22,9 @@ import org.springframework.scheduling.annotation.Scheduled;
 /** Pulls directly from registered AWS queues. Queue IAM and TLS authenticate the delivery path. */
 public final class SqsEventPoller {
     private static final int MAX_BODY = 256 * 1024;
-    private final List<Queue> queues;
+    private final TargetRegistry registry;
+    private List<Queue> queues = List.of();
+    private long refreshAt;
     private final NativeEventDecoder decoder;
     private final NativeEventIngress ingress;
     private final AwsTargetClients clients;
@@ -37,22 +38,23 @@ public final class SqsEventPoller {
         this.ingress = ingress;
         this.clients = clients;
         this.transport = transport;
-        var seen = new HashSet<String>();
+        this.registry = registry;
+    }
+
+    private void refreshQueues() {
         var configured = new ArrayList<Queue>();
-        for (var target : registry.targets()) {
-            decoder.source(target).ifPresent(arn -> {
-                if (!seen.add(arn)) {
-                    throw new IllegalArgumentException("NATIVE_QUEUE_MUST_HAVE_ONE_TARGET_BINDING");
-                }
-                configured.add(Queue.of(arn, target));
-            });
+        for (var target : registry.eventTargets()) {
+            decoder.source(target).ifPresent(arn -> configured.add(Queue.of(arn, target)));
         }
         queues = List.copyOf(configured);
+        if (cursor >= queues.size()) cursor = 0;
+        refreshAt = System.nanoTime() + Duration.ofSeconds(5).toNanos();
     }
 
     @Scheduled(fixedDelayString = "${atlas.native.event-poll-delay-ms:500}",
             initialDelayString = "${atlas.native.event-initial-delay-ms:0}")
     public void poll() {
+        if (refreshAt == 0 || System.nanoTime() - refreshAt >= 0) refreshQueues();
         if (queues.isEmpty()) {
             return;
         }
@@ -108,16 +110,27 @@ public final class SqsEventPoller {
 
     private void accept(Queue queue, String body) {
         NativeEvent event;
+        AuthorizedTarget target;
         try {
             if (body == null || body.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > MAX_BODY) {
                 throw new IllegalArgumentException("EVENT_SIZE");
             }
-            event = decoder.decode(queue.target(), mapper.readTree(body));
+            JsonNode payload = mapper.readTree(body);
+            // Different versions may share a queue. Resolve the original snapshot before
+            // any adapter verification (including the SSM plugin read).
+            String token = payload.at("/requestPayload/_atlas/token").asText(payload.at("/_atlas/token").textValue());
+            JsonNode detail = payload.path("detail");
+            String id = decoder instanceof EventBridgeDecoder
+                    ? detail.path("jobId").asText(detail.path("command-id").textValue()) : token;
+            if (id == null || !id.matches("[a-fA-F0-9-]{36}")) throw new IllegalArgumentException("INVALID_EVENT_ID");
+            target = registry.eventTarget(queue.arn(), java.util.UUID.fromString(id), decoder instanceof EventBridgeDecoder)
+                    .orElseThrow(EventBridgeDecoder.RetryDelivery::new);
+            event = decoder.decode(target, payload);
         } catch (JsonProcessingException | IllegalArgumentException invalid) {
             ingress.reject(queue.arn(), ContractJson.digest(java.util.Objects.toString(body, "")));
             return;
         }
-        ingress.accept(queue.target(), queue.arn(), event);
+        ingress.accept(target, queue.arn(), event);
     }
 
     private Map<String, String> headers(String action) {

@@ -18,9 +18,6 @@ spring:
         request.timeout.ms: 10000
         delivery.timeout.ms: 15000
 atlas:
-  native:
-    registry-file: ${ATLAS_TARGET_REGISTRY_FILE:}
-    registry-json: ${ATLAS_TARGET_REGISTRY_JSON:}
   simulator-enabled: ${ATLAS_SIMULATOR_ENABLED:false}
   worker:
     command-topic: ${ATLAS_COMMAND_TOPIC:atlas.execution.command.aws.batch.v1}

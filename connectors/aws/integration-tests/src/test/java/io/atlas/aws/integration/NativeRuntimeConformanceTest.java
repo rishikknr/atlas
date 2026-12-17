@@ -14,6 +14,7 @@ import io.atlas.platform.contracts.ScopedNativeIdentity;
 import io.atlas.platform.contracts.WorkerRoute;
 import io.atlas.platform.runtime.NativeEventIngress;
 import io.atlas.platform.runtime.NativeEventIngress.Decision;
+import io.atlas.platform.runtime.TargetRegistry;
 import io.atlas.platform.runtime.WorkerRuntime;
 import io.atlas.platform.testkit.MockAtlas;
 import java.nio.file.Path;
@@ -149,6 +150,85 @@ class NativeRuntimeConformanceTest {
         }
     }
 
+    @Test
+    void registryPinsVersionsAcrossRestartAndEnforcesRevocationBeforeDispatch() throws Exception {
+        var provider = new FakeAdapter();
+        String ref = "versioned-" + java.util.UUID.randomUUID();
+        try (var atlas = new MockAtlas(BROKER, List.of(SYNC))) {
+            var first = command(atlas, SYNC, "success").put("targetRef", ref);
+            var revoked = command(atlas, SYNC, "success").put("targetRef", ref).put("targetVersion", 3);
+            var second = command(atlas, SYNC, "success").put("targetRef", ref).put("targetVersion", 2);
+            // Process Kafka intake but hold scheduled dispatch until the worker restarts.
+            try (var intake = start(SYNC, provider, true)) {
+                var jdbc = intake.getBean(JdbcTemplate.class);
+                var registry = intake.getBean(TargetRegistry.class);
+                var base = (ObjectNode) MAPPER.readTree(Path.of("..", "workers", "lambda-sync",
+                        "fixtures", "registry.v1.json").toFile()).at("/targets/0");
+                base.put("targetRef", ref);
+                registry.register(MAPPER.treeToValue(base, AuthorizedTarget.class));
+                assertThrows(org.springframework.dao.DataAccessException.class, () -> jdbc.update("""
+                        INSERT INTO target_registry(binding)
+                        VALUES (jsonb_set(?::jsonb, '{configuration,sessionToken}', '"forbidden"'))
+                        """, base.deepCopy().put("targetVersion", 9).toString()));
+                atlas.send(SYNC, first);
+                atlas.send(SYNC, first);
+                waitFor(() -> count(jdbc, "SELECT count(*) FROM attempt_intent WHERE attempt_id = ? AND state = 'PENDING'",
+                        attemptId(first)) == 1);
+
+                var changed = MAPPER.readValue(base.toString().replace("111122223333", "444455556666")
+                        .replace("us-east-1", "ap-southeast-2"), ObjectNode.class);
+                assertThrows(IllegalArgumentException.class, () ->
+                        registry.register(MAPPER.treeToValue(changed, AuthorizedTarget.class)));
+                registry.register(MAPPER.treeToValue(changed.put("targetVersion", 2), AuthorizedTarget.class));
+                registry.register(MAPPER.treeToValue(base.put("targetVersion", 3), AuthorizedTarget.class));
+                jdbc.update("INSERT INTO target_registry(binding) VALUES (?::jsonb)",
+                        base.deepCopy().put("targetVersion", 5).put("roleArn", "wrong-role").toString());
+                atlas.send(SYNC, revoked);
+                waitFor(() -> count(jdbc, "SELECT count(*) FROM attempt_intent WHERE attempt_id = ?",
+                        attemptId(revoked)) == 1);
+                assertEquals(1, jdbc.update("""
+                        UPDATE target_registry SET status = 'DISABLED'
+                        WHERE tenant_id = 'finance' AND target_ref = ? AND target_version = 3
+                        """, ref));
+                assertThrows(org.springframework.dao.DataAccessException.class, () ->
+                        jdbc.update("UPDATE target_registry SET status = 'ACTIVE' WHERE target_ref = ? AND target_version = 3", ref));
+                assertThrows(org.springframework.dao.DataAccessException.class, () ->
+                        jdbc.update("UPDATE attempt_intent SET target_json = NULL WHERE attempt_id = ?", attemptId(first)));
+
+                for (var denied : List.of(
+                        command(atlas, SYNC, "success").put("targetRef", ref + "-missing"),
+                        command(atlas, SYNC, "success").put("targetRef", ref).put("targetVersion", 4),
+                        command(atlas, SYNC, "success").put("targetRef", ref).put("targetVersion", 5),
+                        command(atlas, SYNC, "success").put("targetRef", ref).put("targetVersion", 3),
+                        command(atlas, SYNC, "success").put("targetRef", ref).put("tenantId", "other"),
+                        command(atlas, SYNC, "success").put("targetRef", ref).put("applicationId", "other"),
+                        command(atlas, SYNC, "success").put("targetRef", ref).put("jobType", ASYNC.jobType()))) {
+                    atlas.send(SYNC, denied);
+                    var digest = ContractJson.digest(MAPPER.writeValueAsString(denied));
+                    waitFor(() -> count(jdbc, "SELECT count(*) FROM command_quarantine WHERE fingerprint = ?", digest) == 1);
+                    assertEquals(0, count(jdbc, "SELECT count(*) FROM attempt_intent WHERE attempt_id = ?", attemptId(denied)));
+                }
+            }
+            try (var worker = start(SYNC, provider)) {
+                var observations = new ObservationCollector(atlas);
+                atlas.send(SYNC, first);
+                atlas.send(SYNC, second);
+                observations.await(first, "SUCCEEDED");
+                observations.await(second, "SUCCEEDED");
+                var failed = observations.await(revoked, "FAILED").observation();
+                assertEquals("TARGET_REVOKED_OR_MISSING", failed.evidence().reference());
+                assertFalse(provider.calls.containsKey(attemptId(revoked)));
+                assertEquals(1, provider.calls(attemptId(first)));
+                assertEquals("111122223333", provider.started(attemptId(first)).target().accountId());
+                var next = provider.started(attemptId(second)).target();
+                assertEquals("444455556666", next.accountId());
+                assertEquals("ap-southeast-2", next.region());
+                assertEquals(4, count(worker.getBean(JdbcTemplate.class),
+                        "SELECT count(*) FROM target_registry WHERE target_ref = ?", ref));
+            }
+        }
+    }
+
     private void verifyBrokerInterruption(MockAtlas atlas, FakeAdapter provider, JdbcTemplate jdbc,
             ObservationCollector events) throws Exception {
         var command = command(atlas, ASYNC, "hold");
@@ -180,12 +260,20 @@ class NativeRuntimeConformanceTest {
     }
 
     private static ConfigurableApplicationContext start(WorkerRoute route, FakeAdapter adapter) throws Exception {
+        return start(route, adapter, false);
+    }
+
+    private static ConfigurableApplicationContext start(WorkerRoute route, FakeAdapter adapter, boolean intakeOnly)
+            throws Exception {
         String worker = route.workerId().substring(4);
         String suffix = worker.replace('-', '_');
         var registry = Path.of("..", "workers", worker, "fixtures", "registry.v1.json");
-        return new SpringApplicationBuilder(Assembly.class).web(WebApplicationType.NONE).profiles("native")
+        var workerContext = new SpringApplicationBuilder(Assembly.class).web(WebApplicationType.NONE).profiles("native")
                 .initializers(context -> {
                     var generic = (GenericApplicationContext) context;
+                    if (intakeOnly) {
+                        generic.registerBean(org.springframework.scheduling.support.NoOpTaskScheduler.class);
+                    }
                     generic.registerBean(WorkerRoute.class, () -> route);
                     generic.registerBean(FakeAdapter.class, () -> adapter);
                 })
@@ -208,9 +296,12 @@ class NativeRuntimeConformanceTest {
                         Map.entry("spring.datasource.username", "atlas_" + suffix),
                         Map.entry("spring.datasource.password", "local_" + suffix),
                         Map.entry("atlas.worker.command-topic", route.commandTopic()),
-                        Map.entry("atlas.worker.observation-topic", route.observationTopic()),
-                        Map.entry("atlas.native.registry-file", registry.toAbsolutePath().normalize().toString())))
+                        Map.entry("atlas.worker.observation-topic", route.observationTopic())))
                 .run();
+        var binding = MAPPER.readTree(registry.toFile()).at("/targets/0");
+        workerContext.getBean(TargetRegistry.class)
+                .register(MAPPER.treeToValue(binding, AuthorizedTarget.class));
+        return workerContext;
     }
 
     private static ObjectNode command(MockAtlas atlas, WorkerRoute route, String scenario) {

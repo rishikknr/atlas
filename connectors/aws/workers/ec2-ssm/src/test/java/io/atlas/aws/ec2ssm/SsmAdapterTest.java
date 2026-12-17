@@ -194,10 +194,10 @@ class SsmAdapterTest {
                 "--spring.kafka.consumer.group-id=test-atlas-worker-aws-ec2-ssm-v1",
                 "--spring.datasource.url=jdbc:postgresql://127.0.0.1:45432/atlas_ec2_ssm?currentSchema=" + schema,
                 "--spring.datasource.username=atlas_ec2_ssm", "--spring.datasource.password=local_ec2_ssm",
-                "--spring.flyway.schemas=" + schema, "--logging.level.org.apache.kafka=WARN",
-                "--atlas.native.registry-file=fixtures/registry.v1.json", "--atlas.native.registry-json=");
+                "--spring.flyway.schemas=" + schema, "--logging.level.org.apache.kafka=WARN");
              var atlas = new io.atlas.platform.testkit.MockAtlas(broker, List.of(route))) {
             assertSame(adapter, context.getBean(SsmAdapter.class));
+            context.getBean(io.atlas.platform.runtime.TargetRegistry.class).register(f.target());
             atlas.send(route, f.command);
             atlas.send(route, f.command);
             atlas.send(route, f.command.deepCopy().put("eventId", java.util.UUID.randomUUID().toString()));

@@ -11,20 +11,19 @@ mvn -B -ntp -pl :atlas-aws-ec2-ssm -am verify
 docker build -f connectors/aws/workers/ec2-ssm/Dockerfile -t atlas-aws-ec2-ssm:local .
 ```
 
-The [v1 registry](fixtures/registry.v1.json) is synthetic. Mount a trusted registry outside the checkout. Each target binds the tenant, allowed applications, immutable version, worker, account, region, resource ARN, role and [configuration](schemas/target-config.v1.schema.json). Change the target version whenever any binding changes. [Parameters](schemas/parameters.v1.schema.json) accept only an empty object. The [request](fixtures/request.v1.json) and [observation](fixtures/observation.v1.json) illustrate the envelope. Generate fresh IDs, UTC timestamps and submission deadlines for new authorized attempts.
+The [v1 registry](fixtures/registry.v1.json) is synthetic. Register the approved binding in the [PostgreSQL registry](../../../../connector-platform/worker-runtime/README.md#postgresql-target-registry). Each target binds the tenant, allowed applications, immutable version, worker, account, region, resource ARN, role and [configuration](schemas/target-config.v1.schema.json). Change the target version whenever any binding changes. [Parameters](schemas/parameters.v1.schema.json) accept only an empty object. The [request](fixtures/request.v1.json) and [observation](fixtures/observation.v1.json) illustrate the envelope. Generate fresh IDs, UTC timestamps and submission deadlines for new authorized attempts.
 
 | Setting | Required value |
 | --- | --- |
 | SPRING_PROFILES_ACTIVE | native |
 | ATLAS_SIMULATOR_ENABLED | false |
-| ATLAS_TARGET_REGISTRY_FILE | Read-only file path, or supply ATLAS_TARGET_REGISTRY_JSON instead |
 | ATLAS_KAFKA_BOOTSTRAP_SERVERS | Authenticated broker endpoints with TLS and worker-specific ACLs |
 | ATLAS_KAFKA_GROUP_ID | Environment prefix followed by atlas-worker-aws-ec2-ssm-v1 |
 | Command and control | atlas.execution.command.aws.ec2-ssm.v1 |
 | Observation | atlas.execution.observed.aws.ec2-ssm.v1 |
 | SPRING_DATASOURCE_URL, SPRING_DATASOURCE_USERNAME, SPRING_DATASOURCE_PASSWORD | Dedicated PostgreSQL database and principal, e.g. atlas_ec2_ssm, provisioned through external secrets |
 
-Start the packaged worker with `java -jar connectors/aws/workers/ec2-ssm/target/atlas-aws-ec2-ssm-0.1.0-SNAPSHOT.jar`. The shared runtime persists the intent, token and resolved snapshot before dispatch, then persists identity and evidence with the observation outbox. Use `tenantId:jobRunId` for partitioning. Apply shared Flyway migrations V1 through V3 to a dedicated database. V3 indexes the persisted native receipt for event correlation.
+Start the packaged worker with `java -jar connectors/aws/workers/ec2-ssm/target/atlas-aws-ec2-ssm-0.1.0-SNAPSHOT.jar`. The shared runtime persists the intent, token and resolved snapshot before dispatch, then persists identity and evidence with the observation outbox. Use `tenantId:jobRunId` for partitioning. Apply shared Flyway migrations V1 through V4 to a dedicated database. V4 stores registered targets and protects historical snapshots.
 
 ## Native execution and controls
 
